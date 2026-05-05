@@ -75,66 +75,30 @@ This IMS:
 
 ## 🏗️ Architecture Diagram
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                    React 18 + TypeScript (Vite)                   │
-│          TanStack Router · TanStack Query · Radix UI              │
-│   Dashboard  │  Incident Detail  │  RCA Form  │  Live Feed        │
-└──────────────────────────────┬───────────────────────────────────┘
-                               │  HTTP REST
-                               ▼
-┌──────────────────────────────────────────────────────────────────┐
-│              Fastify 4 (TypeScript) — API Layer                   │
-│  @fastify/rate-limit · @fastify/cors · JSON Schema Validation     │
-│                                                                   │
-│  POST /api/signals          → rate-check → enqueue → 202         │
-│  GET  /api/incidents        → cache hit or PostgreSQL             │
-│  GET  /api/incidents/:id    → PostgreSQL + MongoDB signals        │
-│  PUT  /api/incidents/:id/status → state machine transition        │
-│  POST /api/incidents/:id/rca    → RCA validation + MTTR          │
-│  GET  /health               → all-systems health check           │
-└────┬──────────────────────────────────────────┬──────────────────┘
-     │ enqueue (fire-and-forget)                │ read/write
-     ▼                                          ▼
-┌─────────────────────────┐       ┌─────────────────────────────────┐
-│   BullMQ Queue           │       │   Redis 7 (Cache + Debounce)    │
-│   (Redis-backed)         │       │                                 │
-│   concurrency = 10       │       │   debounce:{componentId} TTL=10s│
-│   retry × 3 + back-off  │       │   incidents:list       TTL=30s  │
-│   dead-letter queue      │       │   incident:{id}        TTL=30s  │
-└────────────┬────────────┘       └─────────────────────────────────┘
-             │ async worker
-             ▼
-┌──────────────────────────────────────────────────────────────────┐
-│  Worker Processing                                                │
-│  1. Resolve severity from componentType                          │
-│  2. Redis SETNX debounce:{id} EX 10                             │
-│     a. New key  → createWorkItem (PostgreSQL)                    │
-│                   AlertStrategyFactory.executeAlert()            │
-│     b. Key exists → findOpenWorkItem + incrementSignalCount      │
-│  3. Signal.create({ workItemId, ... }) → MongoDB (always)       │
-└──────────────┬───────────────────────────┬───────────────────────┘
-               │                           │
-               ▼                           ▼
-┌──────────────────────────┐   ┌───────────────────────────────────┐
-│  PostgreSQL 16 (Prisma)  │   │  MongoDB 7 (Mongoose)             │
-│                          │   │                                   │
-│  WorkItem                │   │  Signal (raw, high-volume)        │
-│  ├─ id (uuid)            │   │  ├─ signalId                      │
-│  ├─ componentId          │   │  ├─ workItemId  ← index           │
-│  ├─ componentType        │   │  ├─ errorCode                     │
-│  ├─ severity (P0/P1/P2)  │   │  ├─ errorMessage                 │
-│  ├─ status               │   │  ├─ metadata (JSON)               │
-│  ├─ signalCount          │   │  └─ timestamp  ← TTL index        │
-│  ├─ startTime / endTime  │   └───────────────────────────────────┘
-│  └─ mttr (minutes)       │
-│                          │
-│  RCA (1:1 WorkItem)      │
-│  ├─ rootCauseCategory    │
-│  ├─ rootCauseDescription │
-│  ├─ fixApplied           │
-│  └─ preventionSteps      │
-└──────────────────────────┘
+```mermaid
+flowchart TD
+    A["<b>React 18 + TypeScript (Vite)</b><br/>TanStack Router · TanStack Query · Radix UI — Dashboard · Incident Detail · RCA Form · Live Feed"]
+    B["<b>Fastify 4 — API layer</b><br/>POST /api/signals · GET /api/incidents · GET /api/incidents/:id<br/>PUT /:id/status · POST /:id/rca · GET /health"]
+    C["<b>BullMQ queue</b><br/>Redis-backed · concurrency 10<br/>retry ×3 · dead-letter queue"]
+    D["<b>Redis 7 — cache + debounce</b><br/>debounce:{componentId} TTL 10s<br/>incidents:list · incident:{id} TTL 30s"]
+    E["<b>Worker processing</b><br/>1. Resolve severity from componentType<br/>2. Redis SETNX debounce → new key: createWorkItem + AlertStrategy / existing: incrementSignalCount<br/>3. Signal.create({ workItemId, ... }) → MongoDB (always)"]
+    F["<b>PostgreSQL 16 (Prisma)</b><br/>WorkItem<br/>id · componentId · componentType<br/>severity (P0/P1/P2) · status<br/>signalCount · startTime / endTime · mttr<br/><br/>RCA (1:1 WorkItem)<br/>rootCauseCategory · description<br/>fixApplied · preventionSteps<br/>mttr (minutes)"]
+    G["<b>MongoDB 7 (Mongoose)</b><br/>Signal (raw, high-volume)<br/>signalId · workItemId (indexed)<br/>errorCode · errorMessage<br/>metadata (JSON)<br/>timestamp (TTL index)"]
+
+    A -->|HTTP REST| B
+    B -->|enqueue| C
+    B -->|read/write| D
+    C -->|async| E
+    E --> F
+    E --> G
+
+    style A fill:#3d2b8c,color:#fff,stroke:#5a4ab0
+    style B fill:#1a3a6b,color:#fff,stroke:#2a5a9b
+    style C fill:#7a4a00,color:#fff,stroke:#9a6a20
+    style D fill:#0d5c4a,color:#fff,stroke:#1d7c6a
+    style E fill:#6b2020,color:#fff,stroke:#8b4040
+    style F fill:#2d2d2d,color:#ccc,stroke:#4d4d4d
+    style G fill:#1a4a1a,color:#ccc,stroke:#2a6a2a
 ```
 
 ---
