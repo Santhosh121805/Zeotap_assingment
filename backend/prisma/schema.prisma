@@ -1,0 +1,54 @@
+// This file defines the data model for PostgreSQL using Prisma ORM
+// It includes work items (incidents) and their RCA (Root Cause Analysis) records
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Work item represents an incident
+// Multiple signals can be grouped under a single work item through debounce logic
+model WorkItem {
+  id            String   @id @default(uuid())
+  componentId   String   @db.VarChar(255)
+  componentType String   @db.VarChar(50)
+  severity      String   @db.VarChar(10) // P0, P1, P2
+  status        String   @db.VarChar(20) // OPEN, INVESTIGATING, RESOLVED, CLOSED
+  signalCount   Int      @default(1)
+  startTime     DateTime
+  endTime       DateTime?
+  mttr          Float? // Minutes to time to resolution
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  // Relation to RCA
+  rca           RCA?
+  
+  // Indices for common queries
+  @@index([componentId])
+  @@index([severity])
+  @@index([status])
+  @@index([startTime(sort: Desc)])
+}
+
+// RCA (Root Cause Analysis) record
+// Tracks incident analysis and prevention steps
+model RCA {
+  id                   String   @id @default(uuid())
+  workItemId           String   @unique
+  workItem             WorkItem @relation(fields: [workItemId], references: [id], onDelete: Cascade)
+  incidentStart        DateTime
+  incidentEnd          DateTime
+  rootCauseCategory    String   @db.VarChar(50) // HARDWARE, NETWORK, CODE_BUG, CONFIG_ERROR, THIRD_PARTY
+  rootCauseDescription String   @db.Text
+  fixApplied           String   @db.Text
+  preventionSteps      String   @db.Text
+  submittedAt          DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  
+  @@index([workItemId])
+}

@@ -1,0 +1,182 @@
+{
+  "scenario": "RDBMS Outage Cascade → MCP Host Failure",
+  "description": "Simulates a real-world cascading failure: primary database goes down, causing connection pool exhaustion, which overwhelms MCP hosts and triggers downstream API errors.",
+  "events": [
+    {
+      "step": 1,
+      "description": "Primary RDBMS connection failure",
+      "delay_ms": 0,
+      "signal": {
+        "componentId": "POSTGRES_PRIMARY_01",
+        "componentType": "RDBMS",
+        "errorCode": "CONNECTION_REFUSED",
+        "errorMessage": "FATAL: remaining connection slots are reserved for replication connections",
+        "severity": "P0",
+        "metadata": {
+          "host": "postgres-primary.internal",
+          "port": 5432,
+          "activeConnections": 500,
+          "maxConnections": 500,
+          "replicationLag": 0,
+          "diskUsagePercent": 94,
+          "region": "us-east-1"
+        }
+      }
+    },
+    {
+      "step": 2,
+      "description": "Same RDBMS – 99 duplicate signals (debounce test: all 99 should link to step-1 work item)",
+      "delay_ms": 500,
+      "burst": {
+        "count": 99,
+        "signal": {
+          "componentId": "POSTGRES_PRIMARY_01",
+          "componentType": "RDBMS",
+          "errorCode": "TIMEOUT",
+          "errorMessage": "Query timeout after 30s – database overloaded",
+          "severity": "P0",
+          "metadata": {
+            "queryTimeMs": 30000,
+            "affectedQueries": ["SELECT", "INSERT", "UPDATE"]
+          }
+        }
+      }
+    },
+    {
+      "step": 3,
+      "description": "MCP Host failure – connection pool exhausted due to DB unavailability",
+      "delay_ms": 3000,
+      "signal": {
+        "componentId": "MCP_HOST_CLUSTER_01",
+        "componentType": "MCP_HOST",
+        "errorCode": "POOL_EXHAUSTED",
+        "errorMessage": "Connection pool exhausted: all 200 connections waiting on DB acquisition",
+        "severity": "P1",
+        "metadata": {
+          "poolSize": 200,
+          "waitingConnections": 200,
+          "avgWaitMs": 15000,
+          "rootCause": "POSTGRES_PRIMARY_01 unavailability",
+          "region": "us-east-1"
+        }
+      }
+    },
+    {
+      "step": 4,
+      "description": "API Gateway starts returning 503 errors due to MCP host pool exhaustion",
+      "delay_ms": 5000,
+      "signal": {
+        "componentId": "API_GATEWAY_PRIMARY",
+        "componentType": "API",
+        "errorCode": "SERVICE_UNAVAILABLE",
+        "errorMessage": "503 Service Unavailable – upstream MCP_HOST_CLUSTER_01 not responding",
+        "severity": "P0",
+        "metadata": {
+          "errorRatePercent": 98,
+          "affectedEndpoints": ["/api/v1/users", "/api/v1/orders", "/api/v1/payments"],
+          "upstreamDependency": "MCP_HOST_CLUSTER_01",
+          "requestsPerSecond": 12000,
+          "region": "us-east-1"
+        }
+      }
+    },
+    {
+      "step": 5,
+      "description": "Redis cache evictions spike – fallback reads hitting dead DB",
+      "delay_ms": 7000,
+      "signal": {
+        "componentId": "CACHE_CLUSTER_01",
+        "componentType": "CACHE",
+        "errorCode": "MISS_RATE_SPIKE",
+        "errorMessage": "Cache miss rate at 87% – TTL-expired keys cannot be refreshed from unavailable DB",
+        "severity": "P2",
+        "metadata": {
+          "missRatePercent": 87,
+          "evictionsPerSecond": 4500,
+          "memoryUsagePercent": 92,
+          "connectedClients": 312
+        }
+      }
+    },
+    {
+      "step": 6,
+      "description": "Async message queue backlog – consumers blocked waiting on DB",
+      "delay_ms": 10000,
+      "signal": {
+        "componentId": "MESSAGE_QUEUE_PROD",
+        "componentType": "QUEUE",
+        "errorCode": "CONSUMER_STALLED",
+        "errorMessage": "Queue depth at 250,000 messages – all consumers stalled waiting for DB writes",
+        "severity": "P1",
+        "metadata": {
+          "queueDepth": 250000,
+          "consumerCount": 20,
+          "activeConsumers": 0,
+          "oldestMessageAgeSeconds": 610,
+          "publishRatePerSec": 8000
+        }
+      }
+    },
+    {
+      "step": 7,
+      "description": "NoSQL audit store overloaded – write failures from retry storms",
+      "delay_ms": 12000,
+      "signal": {
+        "componentId": "MONGO_AUDIT_01",
+        "componentType": "NOSQL",
+        "errorCode": "WRITE_CONCERN_FAILED",
+        "errorMessage": "WriteConcernError: waiting for replication acknowledgement timed out",
+        "severity": "P2",
+        "metadata": {
+          "replicaSetStatus": "degraded",
+          "primaryOplogLag": 45,
+          "writeOpsPerSec": 22000,
+          "connectionPoolSize": 500,
+          "connectionsInUse": 500
+        }
+      }
+    }
+  ],
+  "expected_work_items": [
+    {
+      "componentId": "POSTGRES_PRIMARY_01",
+      "severity": "P0",
+      "expectedSignalCount": 100,
+      "note": "Steps 1+2 (100 signals) debounced into 1 work item"
+    },
+    {
+      "componentId": "MCP_HOST_CLUSTER_01",
+      "severity": "P1",
+      "expectedSignalCount": 1
+    },
+    {
+      "componentId": "API_GATEWAY_PRIMARY",
+      "severity": "P0",
+      "expectedSignalCount": 1
+    },
+    {
+      "componentId": "CACHE_CLUSTER_01",
+      "severity": "P2",
+      "expectedSignalCount": 1
+    },
+    {
+      "componentId": "MESSAGE_QUEUE_PROD",
+      "severity": "P1",
+      "expectedSignalCount": 1
+    },
+    {
+      "componentId": "MONGO_AUDIT_01",
+      "severity": "P2",
+      "expectedSignalCount": 1
+    }
+  ],
+  "sample_rca": {
+    "workItemId": "<id-of-POSTGRES_PRIMARY_01-work-item>",
+    "incidentStart": "2026-05-05T10:00:00Z",
+    "incidentEnd": "2026-05-05T11:45:00Z",
+    "rootCauseCategory": "HARDWARE",
+    "rootCauseDescription": "Primary PostgreSQL node ran out of disk space (94% → 100%) due to unbounded WAL log accumulation from a stalled replication slot. This caused all new connections to be rejected, leading to a cascading failure across MCP hosts, API gateway, and message queue consumers.",
+    "fixApplied": "Terminated the stalled replication slot, freed 120GB of WAL logs, expanded disk volume from 500GB to 2TB via AWS EBS snapshot restore, restarted connection pooler (PgBouncer), and gradually restored consumer connections over 45 minutes.",
+    "preventionSteps": "1) Add CloudWatch alarm for disk usage > 80% on all DB nodes. 2) Set max_slot_wal_keep_size to limit WAL accumulation. 3) Add automated replication slot health checks every 60 seconds. 4) Implement circuit breaker on MCP connection pool to fail-fast instead of queuing. 5) Add weekly disk capacity review to runbook."
+  }
+}
